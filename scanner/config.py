@@ -183,4 +183,7 @@ SEED_SETTINGS = [
     # Nov 7: since the Nov 4 fixes BTC +$1.71 and Gold +$2.09; Silver/Oil/Nat Gas -$7.11 combined
     {"id": "2026-11-07-btc-gold-only", "paused": ["SILVER", "WTI", "NATGAS"],
      "what": "Main strategy BTC + Gold only (Silver/Oil/Gas paused)"},
+    # Nov 28: L (late conviction) is the only test making money (84% wins over 223 trades)
+    {"id": "2026-11-28-main-L", "main_strategy": "L",
+     "what": "Main strategy switched to L: Late conviction"},
 ]

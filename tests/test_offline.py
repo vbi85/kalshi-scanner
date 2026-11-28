@@ -80,6 +80,8 @@ def _always_trading_hours(monkeypatch, request):
     """Tests run at any time of day: keep the 8 AM-8 PM rule out of the way except where tested."""
     if "trading_hours" not in request.node.name:
         monkeypatch.setattr(Engine, "trading_hours_open", lambda self, now=None: True)
+    if "main_strategy" not in request.node.name:      # most tests check the original momentum rules (A)
+        monkeypatch.setattr(Engine, "main_strategy", lambda self: "A")
 
 
 @pytest.fixture
@@ -1022,36 +1024,56 @@ def test_variant_l_late_conviction():
     assert variants.decide(_vp("L"), m, dict(q, yes_ask=0.95), px, mom, 3.5, 2.83, "yes", 1.0) is None
 
 
-def test_variant_q_needs_distance_and_r_cools_down():
+def test_eth_market_supported():
+    from scanner.prices import ETH_SOURCES, FEEDS
+    assert classify_asset("KXETH15M Ethereum 15 min") == "ETH" and "erti" in FEEDS
+    assert "KXETH15M" in Config().series and len(ETH_SOURCES) == 4
+
+
+
+def test_variant_r_cools_down():
     from scanner import variants
     m = {"strike_type": "greater_or_equal", "floor_strike": 100_000}
     mom = {"dir": "UP", "z": 1.0, "r1": 0.0001, "drift_1m": 0.0001}
     q = {"yes_ask": 0.44, "yes_ask_size": 50, "no_ask": 0.60, "no_ask_size": 50}
     near = {"price": 100_005.0, "sigma_1m": 0.0008, "closes": [100_000 + i for i in range(6)]}
-    assert variants.decide(_vp("A"), m, q, near, mom, 6, 5.33, "yes", 1.0)
-    assert variants.decide(_vp("Q"), m, q, near, mom, 6, 5.33, "yes", 1.0) is None          # too close to target
     r = _vp("R")
     assert variants.decide(r, m, q, near, mom, 6, 5.33, "yes", 1.0)
     assert variants.decide(dict(r, _lost_last=True), m, q, near, mom, 6, 5.33, "yes", 1.0) is None
 
 
-def test_variant_k_cheap_early_takes_profit(cfg):
+def test_variants_l2_l3_and_by_asset_stats():
     from scanner import variants
-    m = {"strike_type": "greater_or_equal", "floor_strike": 100_000, "ticker": "KXBTC15M-K"}
-    mom = {"dir": "UP", "z": 0.9, "r1": 0.0001, "drift_1m": 0.0001}
-    q = {"yes_ask": 0.30, "yes_ask_size": 50, "no_ask": 0.72, "no_ask_size": 50}
-    px = {"price": 99_960.0, "sigma_1m": 0.0008}
-    t = variants.decide(_vp("K"), m, q, px, mom, 11, 10.33, "yes", 1.0)
-    assert t and t["side"] == "yes" and t["price"] == 0.31
-    assert variants.decide(_vp("K"), m, q, px, mom, 6, 5.33, "yes", 1.0) is None            # not early
+    ids = [v["id"] for v in variants.VARIANTS]
+    assert "L2" in ids and "L3" in ids and "K" not in ids and "Q" not in ids
+    m = {"strike_type": "greater_or_equal", "floor_strike": 100_000}
+    mom = {"dir": "UP", "z": 1.0, "r1": 0.0001, "drift_1m": 0.0001}
+    px = {"price": 100_240.0, "sigma_1m": 0.0006, "closes": [100_000 + 20 * i for i in range(13)]}
+    q = {"yes_ask": 0.72, "yes_ask_size": 50, "no_ask": 0.30, "no_ask_size": 50}
+    assert variants.decide(_vp("L"), m, q, px, mom, 4.0, 3.33, "yes", 1.0)
+    assert variants.decide(_vp("L2"), m, q, px, mom, 4.0, 3.33, "yes", 1.0) is None    # 72c < 75c floor
+    assert variants.decide(_vp("L3"), m, q, px, mom, 4.0, 3.33, "yes", 1.0) is None    # 4 min left: too early
+    assert variants.decide(_vp("L3"), m, q, px, mom, 2.5, 1.83, "yes", 1.0)
+    rows = [{"variant": "L", "asset": a, "status": s, "pnl": p}
+            for a, s, p in [("BTC", "won", 0.2), ("BTC", "lost", -0.8), ("ETH", "won", 0.25)]]
+    by = {(x["id"], x["asset"]): x for x in variants.stats_by_asset(rows)}
+    assert by[("L", "BTC")]["trades"] == 2 and by[("L", "ETH")]["win_rate"] == 100.0
+
+
+def test_main_strategy_follows_l(cfg):
+    from scanner import variants
     e, _, _ = run(cfg, [])
-    db.shadow_record(e.c, ts=time.time(), variant="K", asset="BTC", ticker="KXBTC15M-K", close_ts=1, **t)
-    e.manage_variant_exits(m, {"yes_ask": 0.80, "no_ask": 0.22}, 7.0, 1.0)    # bid 0.78 -> sell 0.77 >= 0.75
-    row = db.shadow_all(e.c)[0]
-    assert row["status"] == "won" and row["pnl"] > 0.4
-
-
-def test_eth_market_supported():
-    from scanner.prices import ETH_SOURCES, FEEDS
-    assert classify_asset("KXETH15M Ethereum 15 min") == "ETH" and "erti" in FEEDS
-    assert "KXETH15M" in Config().series and len(ETH_SOURCES) == 4
+    assert e.main_strategy() == "L"                                          # seeded once
+    m = {"ticker": "KXBTC15M-ML", "strike_type": "greater_or_equal", "floor_strike": 100_000}
+    q = {"yes_ask": 0.80, "yes_ask_size": 50, "no_ask": 0.22, "no_ask_size": 50}
+    px = {"price": 100_240.0, "sigma_1m": 0.0006, "closes": [100_000 + 20 * i for i in range(13)]}
+    mom = {"dir": "DOWN", "z": 1.0, "r1": -0.0001, "drift_1m": -0.0001}       # momentum says DOWN ...
+    base = lambda mins: {"close_ts": 9000, "fair": 0.9, "side": "no", "price": 0.22, "asset": "BTC"}
+    r = e._evaluate_main_variant(base(3.5), m, {"asset": "BTC"}, q, px, mom, 3.5, 2.83, "yes")
+    assert r["status"] == "TRADE" and r["side"] == "yes" and r["price"] == 0.80   # ... L backs the favorite
+    r = e._evaluate_main_variant(base(6.0), m, {"asset": "BTC"}, q, px, mom, 6.0, 5.33, "yes")
+    assert r["status"] == "WAITING" and "opens in" in r["note"]
+    db.put(e.c, "main_strategy", "A")
+    assert e.main_strategy() == "A"
+    db.put(e.c, "main_strategy", "ZZ")                                       # unknown id falls back safely
+    assert e.main_strategy() == "A"

@@ -545,7 +545,7 @@ async function load(){
     : '<tr><td colspan="5" class="muted">Starting…</td></tr>';
   const V = s.variants||[], minN = V.length ? Math.min(...V.map(v=>v.trades)) : 0;
   $('variants').innerHTML = V.length ? V.map((v,i)=>`<tr class="${i===0&&minN>=30?'lead':''}">
-    <td>${i+1}</td><td><b>${esc(v.id)} · ${esc(v.name)}</b><small>${esc(v.what)}</small></td>
+    <td>${i+1}</td><td><b>${esc(v.id)} · ${esc(v.name)}</b>${v.id===s.main_strategy?' <span class="chip ok">★ MAIN</span>':` <button class="btn2" style="padding:2px 8px;font-size:11px" onclick="setMain('${v.id}')">Make main</button>`}<small>${esc(v.what)}</small></td>
     <td>${v.trades}${v.open?` <span class="muted">+${v.open}</span>`:''}</td>
     <td>${v.win_rate==null?'—':v.win_rate+'%'}</td>
     <td class="${cls(v.pnl)}">${money(v.pnl)}</td>
@@ -634,6 +634,11 @@ async function disconnectKey(){
   await post('/api/kalshi-key', null, 'DELETE'); closeSheet('keySheet'); load();
 }
 
+async function setMain(id){
+  if (!confirm(`Make ${id} the bot's main strategy? Its own paper trades will follow ${id}'s rules from the next window.`)) return;
+  const r = await post('/api/main-strategy', {id});
+  if (r && r.ok) load();
+}
 async function togglePause(asset){
   const on = (lastState.paused||[]).includes(asset);
   const r = await post('/api/markets', {asset, paused: !on});

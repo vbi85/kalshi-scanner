@@ -385,10 +385,15 @@ def sheet_tests_csv(token):
     buf = io.StringIO()
     w = csv.writer(buf)
     w.writerow(["Test", "Name", "What it does", "Trades", "Win %", "P&L", "Per trade (cents)", "Notes"])
+    main = st.get("main_strategy") or "A"
     for v in st.get("variants") or []:
         w.writerow(["Strategy", f'{v["id"]} {v["name"]}', v["what"], v["trades"],
                     "" if v["win_rate"] is None else v["win_rate"], f'{v["pnl"]:.2f}',
-                    "" if v["per_trade"] is None else round(v["per_trade"] * 100, 1), f'{v.get("open", 0)} open'])
+                    "" if v["per_trade"] is None else round(v["per_trade"] * 100, 1),
+                    ("★ MAIN STRATEGY · " if v["id"] == main else "") + f'{v.get("open", 0)} open'])
+    for x in st.get("variants_by_asset") or []:
+        w.writerow(["By market", f'{x["id"]} {x["name"]}', x["asset"], x["trades"], x["win_rate"],
+                    f'{x["pnl"]:.2f}', round(x["per_trade"] * 100, 1), ""])
     m = st.get("maker_test")
     if m:
         w.writerow(["Maker", "Resting bids", "Join/beat best bid, never take the ask", m["settled"],
@@ -406,6 +411,19 @@ def sheet_tests_csv(token):
                 "Since: strategies " + (datetime.fromtimestamp(st["variant_since"], TZ).strftime("%b %d %I:%M %p")
                                         if st.get("variant_since") else "?")])
     return Response(buf.getvalue(), mimetype="text/csv", headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/main-strategy")
+@auth
+def set_main_strategy():
+    from scanner import variants
+    sid = ((request.get_json(silent=True) or {}).get("id") or "").upper()
+    if sid != "A" and not variants.by_id(sid):
+        return jsonify(ok=False, error="unknown strategy"), 400
+    db.put(conn, "main_strategy", sid)
+    db.put(conn, "rules_changed_at", time.time())
+    db.put(conn, "rules_changed_what", f"Main strategy switched to {sid}")
+    return jsonify(ok=True, main=sid)
 
 
 @app.post("/api/markets")

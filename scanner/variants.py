@@ -30,12 +30,13 @@ VARIANTS = [
     # ---- added Nov 14 from other builders' rules ----
     {"id": "L", "name": "Late conviction", "what": "Last 5→2 min: buy the 70¢–90¢ favorite when price is clearly past the target and the move wasn't choppy",
      "over": {"mode": "late", "win": (2.0, 5.0), "fav_min": 0.70, "fav_max": 0.90, "min_dist": 0.8, "max_retrace": 0.30}},
-    {"id": "Q", "name": "Delta + calm", "what": "Current + price clearly past the target (0.5σ) + skip choppy moves",
-     "over": {"min_dist": 0.5, "max_retrace": 0.30}},
     {"id": "R", "name": "Cool-down", "what": "Current + sit out one window after a loss",
      "over": {"cooldown": True}},
-    {"id": "K", "name": "Cheap early", "what": "8+ min left: buy a side at 15¢–35¢ moving our way; sell at 75¢ or at 2:00 left",
-     "over": {"mode": "cheap", "win": (8.0, 14.0), "cheap_min": 0.15, "cheap_max": 0.35, "tp": 0.75, "time_exit": 2.0}},
+    # ---- added Nov 28: tuned versions of L (L made +0.5c/trade at 84% wins over 223 trades) ----
+    {"id": "L2", "name": "Late conviction, strict", "what": "L, but 75¢–88¢ only and price at least 1σ past the target",
+     "over": {"mode": "late", "win": (2.0, 5.0), "fav_min": 0.75, "fav_max": 0.88, "min_dist": 1.0, "max_retrace": 0.30}},
+    {"id": "L3", "name": "Late conviction, last 3 min", "what": "L, but only in the last 3→2 minutes",
+     "over": {"mode": "late", "win": (2.0, 3.0), "fav_min": 0.70, "fav_max": 0.90, "min_dist": 0.8, "max_retrace": 0.30}},
 ]
 
 KEYS = ("min_edge", "max_price", "min_price", "vol_mult", "mom_weight", "mom_min_z", "mom_max_z",
@@ -185,3 +186,22 @@ def stats(rows):
                     "win_rate": round(100 * wins / len(done), 1) if done else None,
                     "pnl": round(pnl, 2), "per_trade": round(pnl / len(done), 3) if done else None})
     return sorted(out, key=lambda s: (s["trades"] == 0, -s["pnl"]))
+
+
+def stats_by_asset(rows):
+    """Per strategy, per market: how each test does on BTC, ETH, Gold ... (settled trades only)."""
+    out = []
+    for v in VARIANTS:
+        mine = [r for r in rows if r["variant"] == v["id"] and r["status"] in ("won", "lost")]
+        for asset in sorted({r["asset"] for r in mine}):
+            xs = [r for r in mine if r["asset"] == asset]
+            wins = sum(r["status"] == "won" for r in xs)
+            pnl = sum(r["pnl"] for r in xs)
+            out.append({"id": v["id"], "name": v["name"], "asset": asset, "trades": len(xs),
+                        "win_rate": round(100 * wins / len(xs), 1), "pnl": round(pnl, 2),
+                        "per_trade": round(pnl / len(xs), 3)})
+    return out
+
+
+def by_id(vid):
+    return next((v for v in VARIANTS if v["id"] == vid), None)

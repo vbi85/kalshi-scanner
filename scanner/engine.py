@@ -143,6 +143,8 @@ class Engine:
             cur = db.get(self.c, "settings") or {}
             cur.update(seed.get("values", {}))
             db.put(self.c, "settings", cur)
+            if "main_strategy" in seed:
+                db.put(self.c, "main_strategy", seed["main_strategy"])
             if "paused" in seed:
                 db.put(self.c, "paused_assets", sorted(set(db.get(self.c, "paused_assets") or []) | set(seed["paused"])))
             done.add(seed["id"])
@@ -169,6 +171,27 @@ class Engine:
         return {"what": db.get(self.c, "rules_changed_what") or "", "since": t0, "hours": hours,
                 "elapsed_h": round((time.time() - t0) / 3600, 1),
                 "before": summary(before), "after": summary(after)}
+
+    def _variant_state(self):
+        rows = [r for r in db.shadow_all(self.c) if r["ts"] >= (db.get(self.c, "variant_since") or 0)]
+        return {"variants": variants.stats(rows), "variants_by_asset": variants.stats_by_asset(rows),
+                "variant_since": db.get(self.c, "variant_since")}
+
+    def main_strategy(self):
+        """Which rule set the bot's own (paper / live) trades follow: 'A' = original momentum rules,
+        or a strategy-test id such as 'L'. Set on the dashboard."""
+        sid = db.get(self.c, "main_strategy") or "A"
+        return sid if sid == "A" or variants.by_id(sid) else "A"
+
+    def main_decision(self, m, info, q, px, mom, mins, mins_eff, usd, close_ts):
+        """Trade decision for the main bot when it follows a strategy test's rules."""
+        v = variants.by_id(self.main_strategy())
+        p = variants.params(self.cfg, v)
+        if p.get("cooldown"):
+            prev = self.c.execute("SELECT status FROM trades WHERE mode='paper' AND asset=? AND close_ts=?",
+                                  (info["asset"], close_ts - 900)).fetchone()
+            p["_lost_last"] = bool(prev and prev["status"] == "lost")
+        return v, p, variants.decide(p, m, q, px, mom, mins, mins_eff, usd, info.get("fee_multiplier", 1.0))
 
     def paused(self):
         """Markets the main strategy skips (set on the dashboard). Strategy tests keep running."""
@@ -356,6 +379,8 @@ class Engine:
         if 0.5 <= mins <= 14.5 and row["close_ts"]:          # each strategy test applies its own time window
             self.run_variants(m, info, q, px, mom, mins, mins_eff, usd, row["close_ts"])
 
+        if self.main_strategy() != "A" and not pos:
+            return self._evaluate_main_variant(row, m, info, q, px, mom, mins, mins_eff, usd)
         if pos:
             row["status"], row["note"] = "IN TRADE", f"holding {pos['side'].upper()} @ {pos['price']:.2f}"
         elif mins > cfg.entry_start_min:
@@ -383,6 +408,29 @@ class Engine:
         else:
             row["status"], row["signal"] = "TRADE", True
             row["note"] = f"{mom['dir']} setup confirmed, edge {e:+.2f}"
+        return row
+
+    def _evaluate_main_variant(self, row, m, info, q, px, mom, mins, mins_eff, usd):
+        v, p, t = self.main_decision(m, info, q, px, mom, mins, mins_eff, usd, row["close_ts"])
+        lo, hi = p["win"]
+        name = f'{v["id"]} {v["name"]}'
+        if mins > hi:
+            row["status"], row["note"] = "WAITING", f"{name}: trading opens in {mmss(mins - hi)}"
+        elif mins < lo:
+            row["status"], row["note"] = "CLOSED", f"{name}: no new trades under {mmss(lo)}"
+        elif info["asset"] in self.paused():
+            row["status"], row["note"] = "WAITING", "paused by you — strategy tests still run"
+        elif not self.trading_hours_open():
+            row["status"], row["note"] = "WAITING", f"outside trading hours ({self.hours_text()} Central)"
+        elif not t:
+            row["status"], row["note"] = "SETUP FORMING", f"{name}: waiting for its setup"
+        else:
+            side = t["side"]
+            fair = t["fair"] if t.get("fair") is not None else row["fair"]
+            row.update(side=side, direction=t["direction"], price=round(t["price"] - self.cfg.slippage, 4),
+                       size=q[f"{side}_ask_size"], edge=t["edge"], conf=fair if side == "yes" else 1 - fair,
+                       status="TRADE", signal=True,
+                       note=f'{name}: {t["direction"]} — buy {side.upper()} @ {t["price"] - self.cfg.slippage:.2f}')
         return row
 
     def act(self, r, info):
@@ -708,9 +756,8 @@ class Engine:
             "accuracy": {a: self.accuracy_stats(a) for a in ACCURACY_ASSETS},
             "schwab": self.schwab_status(),
             "rules": {ASSETS_BY_SERIES.get(k, k): v[:300] for k, v in self.rules.items()},
-            "variants": variants.stats([r for r in db.shadow_all(self.c)
-                                        if r["ts"] >= (db.get(self.c, "variant_since") or 0)]),
-            "variant_since": db.get(self.c, "variant_since"),
+            **self._variant_state(),
+            "main_strategy": self.main_strategy(),
 
             "paused": sorted(self.paused()),
             "rule_test": self.rule_test(),
